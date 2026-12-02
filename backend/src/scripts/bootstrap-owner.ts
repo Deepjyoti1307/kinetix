@@ -4,7 +4,11 @@ import { hashPin } from '../utils/security.js';
 async function bootstrapOwner() {
   const email = process.env.OWNER_EMAIL || 'owner@kinetix.local';
   const name = process.env.OWNER_NAME || 'Alex';
-  const initialPin = process.env.OWNER_INITIAL_PIN || '123456';
+  const initialPin = process.env.OWNER_INITIAL_PIN;
+
+  if (!initialPin || !/^\d{4,12}$/.test(initialPin)) {
+    throw new Error('OWNER_INITIAL_PIN must be set to a 4-12 digit PIN before bootstrap');
+  }
 
   console.log(`\n👑 [Kinetix Bootstrap] Provisioning owner account: ${email}...`);
 
@@ -61,8 +65,7 @@ async function bootstrapOwner() {
   console.log(`   User ID: ${user.id}`);
   console.log(`   Email:   ${user.email}`);
   console.log(`   Name:    ${user.name}`);
-  console.log(`   Initial PIN: ${initialPin}`);
-  console.log('   (You can change this PIN anytime in Settings or re-provision)\n');
+  console.log('   Initial PIN provisioned from OWNER_INITIAL_PIN; change it after setup.\n');
 
   await prisma.$disconnect();
 }

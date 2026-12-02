@@ -5,6 +5,7 @@ export interface MacroNutrients {
   protein: number;
   carbs: number;
   fat: number;
+  fiber?: number;
 }
 
 export interface FoodItemSummary extends MacroNutrients {
@@ -13,23 +14,30 @@ export interface FoodItemSummary extends MacroNutrients {
   brand?: string;
   servingSize: number;
   servingUnit: string;
+  isIndianCuisine?: boolean;
+  verified?: boolean;
   isCustom?: boolean;
 }
 
 export interface MealItemEntry extends MacroNutrients {
   id: string;
-  foodId: string;
+  mealId: string;
+  foodId?: string | null;
+  customFoodId?: string | null;
   name: string;
   servingQuantity: number;
   servingUnit: string;
+  createdAt: string;
 }
 
 export interface MealSummary {
   id: string;
   date: string;
   category: MealCategory;
+  notes?: string | null;
   items: MealItemEntry[];
   totalMacros: MacroNutrients;
+  targetCalories?: number;
 }
 
 export interface DayNutritionSummary {
@@ -38,7 +46,58 @@ export interface DayNutritionSummary {
   targetMacros: MacroNutrients;
   consumedMacros: MacroNutrients;
   remainingCalories: number;
+  remainingMacros: MacroNutrients;
   meals: MealSummary[];
+  activeDietPlanName?: string | null;
+}
+
+export interface FoodEstimateRequest {
+  query: string;
+}
+
+export interface FoodEstimateResult {
+  matchedFood?: FoodItemSummary;
+  name: string;
+  servingQuantity: number;
+  servingUnit: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  confidence: number;
+  assumptions: string[];
+}
+
+export interface FoodEstimateResponse {
+  query: string;
+  estimates: FoodEstimateResult[];
+  totalEstimatedMacros: MacroNutrients;
+}
+
+export interface CreateMealItemInput {
+  date?: string; // YYYY-MM-DD, defaults to today
+  category: MealCategory;
+  foodId?: string;
+  customFoodId?: string;
+  name: string;
+  servingQuantity: number;
+  servingUnit: string;
+  calories?: number;
+  protein?: number;
+  carbs?: number;
+  fat?: number;
+  fiber?: number;
+}
+
+export interface UpdateMealItemInput {
+  servingQuantity?: number;
+  category?: MealCategory;
+}
+
+export interface CustomFoodInput extends MacroNutrients {
+  name: string;
+  servingSize: number;
+  servingUnit: string;
 }
 
 export interface DietPlanParsedItem {
@@ -49,6 +108,7 @@ export interface DietPlanParsedItem {
   protein?: number;
   carbs?: number;
   fat?: number;
+  fiber?: number;
   notes?: string;
 }
 
@@ -59,9 +119,11 @@ export interface DietPlanParsedMeal {
 }
 
 export interface DietPlanStructure {
+  id?: string;
   name: string;
   description?: string;
   sourcePdfFilename?: string;
+  active: boolean;
   meals: DietPlanParsedMeal[];
   targetDailyCalories?: number;
   targetDailyMacros?: Partial<MacroNutrients>;

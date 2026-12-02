@@ -1,13 +1,51 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { authService } from '../../services/auth.service.js';
-import { requireAuth, SESSION_COOKIE_NAME } from '../../middleware/auth.js';
+import {
+  getBearerToken,
+  getSessionToken,
+  requireAuth,
+  SESSION_COOKIE_NAME,
+} from '../../middleware/auth.js';
 import { ApiResponse, SessionStatus } from '@kinetix/types';
 import { env } from '../../config/env.js';
+import rateLimit from 'express-rate-limit';
 
 const router = Router();
 
 const isProduction = env.NODE_ENV === 'production';
+const rateLimitWindowMs = 15 * 60 * 1000;
+
+interface NativeSessionData {
+  accessToken: string;
+  tokenType: 'Bearer';
+  expiresAt: string;
+}
+
+function createAuthRateLimiter(limit: number, skipSuccessfulRequests = false) {
+  return rateLimit({
+    windowMs: rateLimitWindowMs,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipSuccessfulRequests,
+    handler: (req, res) => {
+      res.status(429).json({
+        success: false,
+        error: {
+          code: 'AUTH_RATE_LIMITED',
+          message: 'Too many authentication attempts. Try again later.',
+        },
+        requestId: req.id,
+        timestamp: new Date().toISOString(),
+      });
+    },
+  });
+}
+
+const passkeyOptionsRateLimit = createAuthRateLimiter(20);
+const passkeyVerifyRateLimit = createAuthRateLimiter(10, true);
+const pinVerifyRateLimit = createAuthRateLimiter(5, true);
 
 function setSessionCookie(res: Response, token: string, expiresAt: Date): void {
   res.cookie(SESSION_COOKIE_NAME, token, {
@@ -23,7 +61,7 @@ function setSessionCookie(res: Response, token: string, expiresAt: Date): void {
 // Session Status & Logout
 // ----------------------------------------------------------------------------
 router.get('/session', async (req: Request, res: Response<ApiResponse<SessionStatus>>) => {
-  const token = req.cookies?.[SESSION_COOKIE_NAME];
+  const token = getSessionToken(req);
   if (!token) {
     res.status(200).json({
       success: true,
@@ -36,7 +74,9 @@ router.get('/session', async (req: Request, res: Response<ApiResponse<SessionSta
 
   const session = await authService.validateSession(token);
   if (!session) {
-    res.clearCookie(SESSION_COOKIE_NAME);
+    if (!getBearerToken(req)) {
+      res.clearCookie(SESSION_COOKIE_NAME);
+    }
     res.status(200).json({
       success: true,
       data: { authenticated: false },
@@ -66,11 +106,13 @@ router.get('/session', async (req: Request, res: Response<ApiResponse<SessionSta
 });
 
 router.post('/logout', async (req: Request, res: Response<ApiResponse>) => {
-  const token = req.cookies?.[SESSION_COOKIE_NAME];
+  const token = getSessionToken(req);
   if (token) {
     await authService.revokeSession(token);
   }
-  res.clearCookie(SESSION_COOKIE_NAME);
+  if (req.cookies?.[SESSION_COOKIE_NAME]) {
+    res.clearCookie(SESSION_COOKIE_NAME);
+  }
   res.status(200).json({
     success: true,
     requestId: req.id,
@@ -81,7 +123,7 @@ router.post('/logout', async (req: Request, res: Response<ApiResponse>) => {
 // ----------------------------------------------------------------------------
 // WebAuthn Passkeys (Primary Flow)
 // ----------------------------------------------------------------------------
-router.get('/webauthn/auth-options', async (req: Request, res: Response<ApiResponse>) => {
+router.get('/webauthn/auth-options', passkeyOptionsRateLimit, async (req: Request, res: Response<ApiResponse>) => {
   try {
     const { options } = await authService.generatePasskeyAuthOptions();
     res.status(200).json({
@@ -100,7 +142,7 @@ router.get('/webauthn/auth-options', async (req: Request, res: Response<ApiRespo
   }
 });
 
-router.post('/webauthn/auth-verify', async (req: Request, res: Response<ApiResponse>) => {
+router.post('/webauthn/auth-verify', passkeyVerifyRateLimit, async (req: Request, res: Response<ApiResponse>) => {
   try {
     const userAgent = req.headers['user-agent'];
     const ipAddress = req.ip;
@@ -121,12 +163,44 @@ router.post('/webauthn/auth-verify', async (req: Request, res: Response<ApiRespo
   } catch (error: any) {
     res.status(401).json({
       success: false,
-      error: { code: 'WEBAUTHN_VERIFY_FAILED', message: error.message },
+      error: { code: 'WEBAUTHN_VERIFY_FAILED', message: 'Passkey authentication failed' },
       requestId: req.id,
       timestamp: new Date().toISOString(),
     });
   }
 });
+
+router.post(
+  '/mobile/webauthn/auth-verify',
+  passkeyVerifyRateLimit,
+  async (req: Request, res: Response<ApiResponse<NativeSessionData>>) => {
+    try {
+      const { token, expiresAt } = await authService.verifyPasskeyAuthentication(
+        req.body,
+        req.headers['user-agent'],
+        req.ip
+      );
+
+      res.status(200).json({
+        success: true,
+        data: {
+          accessToken: token,
+          tokenType: 'Bearer',
+          expiresAt: expiresAt.toISOString(),
+        },
+        requestId: req.id,
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      res.status(401).json({
+        success: false,
+        error: { code: 'WEBAUTHN_VERIFY_FAILED', message: 'Passkey authentication failed' },
+        requestId: req.id,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+);
 
 router.get('/webauthn/register-options', requireAuth, async (req: Request, res: Response<ApiResponse>) => {
   try {
@@ -172,18 +246,41 @@ router.post('/webauthn/register-verify', requireAuth, async (req: Request, res: 
 // Secondary PIN Fallback (Recovery Flow)
 // ----------------------------------------------------------------------------
 const pinSchema = z.object({
-  pin: z.string().min(4).max(12),
+  pin: z.string().regex(/^\d{4,12}$/),
 });
 
-router.post('/pin/verify', async (req: Request, res: Response<ApiResponse>) => {
+function invalidPinResponse<T>(
+  req: Request,
+  res: Response<ApiResponse<T>>,
+  message: string
+): void {
+  res.status(400).json({
+    success: false,
+    error: { code: 'INVALID_PIN_FORMAT', message },
+    requestId: req.id,
+    timestamp: new Date().toISOString(),
+  });
+}
+
+function pinAuthenticationFailure(error: unknown): {
+  status: number;
+  code: string;
+  message: string;
+} {
+  const message = error instanceof Error ? error.message : '';
+  if (message.includes('lockout') || message.includes('Gated') || message.includes('Maximum attempts')) {
+    return { status: 429, code: 'PIN_LOCKED_OUT', message };
+  }
+  if (message.startsWith('Invalid PIN')) {
+    return { status: 401, code: 'INVALID_PIN', message };
+  }
+  return { status: 500, code: 'PIN_AUTHENTICATION_FAILED', message: 'PIN authentication failed' };
+}
+
+router.post('/pin/verify', pinVerifyRateLimit, async (req: Request, res: Response<ApiResponse>) => {
   const parsed = pinSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({
-      success: false,
-      error: { code: 'INVALID_PIN_FORMAT', message: 'PIN must be between 4 and 12 digits' },
-      requestId: req.id,
-      timestamp: new Date().toISOString(),
-    });
+    invalidPinResponse(req, res, 'PIN must be between 4 and 12 digits');
     return;
   }
 
@@ -204,13 +301,13 @@ router.post('/pin/verify', async (req: Request, res: Response<ApiResponse>) => {
       requestId: req.id,
       timestamp: new Date().toISOString(),
     });
-  } catch (error: any) {
-    const isLockout = error.message.includes('lockout') || error.message.includes('Gated');
-    res.status(isLockout ? 429 : 401).json({
+  } catch (error: unknown) {
+    const failure = pinAuthenticationFailure(error);
+    res.status(failure.status).json({
       success: false,
       error: {
-        code: isLockout ? 'PIN_LOCKED_OUT' : 'INVALID_PIN',
-        message: error.message,
+        code: failure.code,
+        message: failure.message,
       },
       requestId: req.id,
       timestamp: new Date().toISOString(),
@@ -218,15 +315,48 @@ router.post('/pin/verify', async (req: Request, res: Response<ApiResponse>) => {
   }
 });
 
+router.post(
+  '/mobile/pin/verify',
+  pinVerifyRateLimit,
+  async (req: Request, res: Response<ApiResponse<NativeSessionData>>) => {
+    const parsed = pinSchema.safeParse(req.body);
+    if (!parsed.success) {
+      invalidPinResponse(req, res, 'PIN must be between 4 and 12 digits');
+      return;
+    }
+
+    try {
+      const { token, expiresAt } = await authService.verifyPinAuthentication(
+        parsed.data.pin,
+        req.headers['user-agent'],
+        req.ip
+      );
+
+      res.status(200).json({
+        success: true,
+        data: {
+          accessToken: token,
+          tokenType: 'Bearer',
+          expiresAt: expiresAt.toISOString(),
+        },
+        requestId: req.id,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error: unknown) {
+      const failure = pinAuthenticationFailure(error);
+      res.status(failure.status).json({
+        success: false,
+        error: { code: failure.code, message: failure.message },
+        requestId: req.id,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+);
 router.post('/pin/change', requireAuth, async (req: Request, res: Response<ApiResponse>) => {
   const parsed = pinSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({
-      success: false,
-      error: { code: 'INVALID_PIN_FORMAT', message: 'New PIN must be between 4 and 12 digits' },
-      requestId: req.id,
-      timestamp: new Date().toISOString(),
-    });
+    invalidPinResponse(req, res, 'New PIN must be between 4 and 12 digits');
     return;
   }
 

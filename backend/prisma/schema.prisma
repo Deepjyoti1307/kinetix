@@ -25,12 +25,14 @@ model User {
   updatedAt        DateTime            @updatedAt
 
   passkeys         PasskeyCredential[]
+  webAuthnChallenges WebAuthnChallenge[]
   pinCredential    PinCredential?
   sessions         Session[]
   profile          Profile?
   preferences      UserPreference?
   goals            Goal[]
   customFoods      CustomFood[]
+  favoriteFoods    FavoriteFood[]
   meals            Meal[]
   foodScans        FoodScan[]
   dietPlans        DietPlan[]
@@ -92,6 +94,26 @@ model Session {
   @@map("sessions")
 }
 
+enum WebAuthnChallengePurpose {
+  REGISTRATION
+  AUTHENTICATION
+}
+
+model WebAuthnChallenge {
+  id        String                  @id @default(uuid())
+  userId    String
+  purpose   WebAuthnChallengePurpose
+  challenge String                  @unique
+  expiresAt DateTime
+  createdAt DateTime                @default(now())
+
+  user      User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, expiresAt])
+  @@index([expiresAt])
+  @@map("webauthn_challenges")
+}
+
 // ----------------------------------------------------
 // 2. Profile, Goals & Preferences
 // ----------------------------------------------------
@@ -140,6 +162,8 @@ enum GoalType {
   WEIGHT_LOSS
   WEIGHT_GAIN
   MAINTENANCE
+  CALORIE_TARGET
+  PROTEIN_TARGET
   PROTEIN_MINIMUM
   WORKOUT_FREQUENCY
 }
@@ -205,6 +229,7 @@ model Food {
   createdAt       DateTime    @default(now())
 
   mealItems       MealItem[]
+  favorites       FavoriteFood[]
 
   @@index([name])
   @@map("foods")
@@ -220,13 +245,32 @@ model CustomFood {
   protein     Float
   carbs       Float
   fat         Float
+  fiber       Float?
   createdAt   DateTime    @default(now())
 
   user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   mealItems   MealItem[]
+  favorites   FavoriteFood[]
 
   @@index([userId])
   @@map("custom_foods")
+}
+
+model FavoriteFood {
+  id           String      @id @default(uuid())
+  userId       String
+  foodId       String?
+  customFoodId String?
+  createdAt    DateTime    @default(now())
+
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  food         Food?       @relation(fields: [foodId], references: [id], onDelete: Cascade)
+  customFood   CustomFood? @relation(fields: [customFoodId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, foodId])
+  @@unique([userId, customFoodId])
+  @@index([userId, createdAt])
+  @@map("favorite_foods")
 }
 
 model Meal {
@@ -242,7 +286,7 @@ model Meal {
   items     MealItem[]
   foodScans FoodScan[]
 
-  @@index([userId, date])
+  @@unique([userId, date, category])
   @@map("meals")
 }
 
@@ -258,6 +302,7 @@ model MealItem {
   protein         Float
   carbs           Float
   fat             Float
+  fiber           Float?
   createdAt       DateTime    @default(now())
 
   meal            Meal        @relation(fields: [mealId], references: [id], onDelete: Cascade)
@@ -335,12 +380,35 @@ model DietPlanItem {
   protein           Float?
   carbs             Float?
   fat               Float?
+  fiber             Float?
   notes             String?
 
   dietPlanMeal      DietPlanMeal @relation(fields: [dietPlanMealId], references: [id], onDelete: Cascade)
 
   @@index([dietPlanMealId])
   @@map("diet_plan_items")
+}
+
+enum CloudinaryCleanupStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model CloudinaryCleanupJob {
+  id            String                 @id @default(uuid())
+  publicId      String                 @unique
+  status        CloudinaryCleanupStatus @default(PENDING)
+  attempts      Int                    @default(0)
+  nextAttemptAt DateTime               @default(now())
+  lastError     String?
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+  completedAt   DateTime?
+
+  @@index([status, nextAttemptAt])
+  @@map("cloudinary_cleanup_jobs")
 }
 
 // ----------------------------------------------------

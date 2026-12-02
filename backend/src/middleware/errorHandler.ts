@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { ApiResponse } from '@kinetix/types';
 import { ZodError } from 'zod';
+import { HttpError } from '../utils/httpError.js';
 
 export function errorHandler(
   err: Error,
@@ -19,6 +20,19 @@ export function errorHandler(
         code: 'VALIDATION_ERROR',
         message: 'Request payload validation failed',
         details: err.flatten(),
+      },
+      requestId,
+      timestamp,
+    });
+    return;
+  }
+
+  if (err instanceof HttpError) {
+    res.status(err.statusCode).json({
+      success: false,
+      error: {
+        code: err.code,
+        message: err.message,
       },
       requestId,
       timestamp,

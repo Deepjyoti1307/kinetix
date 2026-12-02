@@ -5,15 +5,20 @@ import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { csrfProtection } from './middleware/csrf.js';
 import v1Router from './routes/v1/index.js';
 
 export function createApp(): Express {
   const app = express();
+  const allowedOrigins = [
+    env.CLIENT_ORIGIN,
+    ...(env.NODE_ENV === 'production' ? [] : ['http://localhost:3000']),
+  ];
 
   app.use(helmet());
   app.use(
     cors({
-      origin: [env.CLIENT_ORIGIN, 'http://localhost:3000'],
+      origin: allowedOrigins,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id'],
@@ -25,6 +30,7 @@ export function createApp(): Express {
   app.use(cookieParser());
 
   app.use(requestIdMiddleware);
+  app.use(csrfProtection);
 
   // Mount API v1
   app.use('/api/v1', v1Router);

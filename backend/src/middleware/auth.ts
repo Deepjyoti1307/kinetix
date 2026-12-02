@@ -20,10 +20,18 @@ declare global {
 
 export const SESSION_COOKIE_NAME = 'kinetix_session';
 
+export function getBearerToken(req: Request): string | undefined {
+  const authorization = req.headers.authorization;
+  const match = authorization?.match(/^Bearer\s+(\S+)$/i);
+  return match?.[1];
+}
+
+export function getSessionToken(req: Request): string | undefined {
+  return getBearerToken(req) || req.cookies?.[SESSION_COOKIE_NAME];
+}
+
 export async function optionalAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const token =
-    req.cookies?.[SESSION_COOKIE_NAME] ||
-    req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  const token = getSessionToken(req);
 
   if (!token) {
     next();
@@ -51,9 +59,7 @@ export async function requireAuth(
   res: Response<ApiResponse>,
   next: NextFunction
 ): Promise<void> {
-  const token =
-    req.cookies?.[SESSION_COOKIE_NAME] ||
-    req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  const token = getSessionToken(req);
 
   if (!token) {
     res.status(401).json({
@@ -71,7 +77,9 @@ export async function requireAuth(
   try {
     const session = await authService.validateSession(token);
     if (!session) {
-      res.clearCookie(SESSION_COOKIE_NAME);
+      if (!getBearerToken(req)) {
+        res.clearCookie(SESSION_COOKIE_NAME);
+      }
       res.status(401).json({
         success: false,
         error: {

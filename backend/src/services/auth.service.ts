@@ -20,31 +20,95 @@ import {
   calculateLockout,
 } from '../utils/security.js';
 
-// In-memory challenge store (per user/session)
-const challengesStore = new Map<string, { challenge: string; timestamp: number }>();
+const WEBAUTHN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const SESSION_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 
-function cleanOldChallenges(): void {
-  const now = Date.now();
-  for (const [key, val] of challengesStore.entries()) {
-    if (now - val.timestamp > 5 * 60 * 1000) {
-      challengesStore.delete(key);
-    }
+function getChallengeFromResponse(
+  response: RegistrationResponseJSON | AuthenticationResponseJSON
+): string {
+  let clientData: unknown;
+
+  try {
+    clientData = JSON.parse(
+      Buffer.from(response.response.clientDataJSON, 'base64url').toString('utf8')
+    );
+  } catch {
+    throw new Error('Invalid WebAuthn client data');
   }
+
+  if (
+    typeof clientData !== 'object' ||
+    clientData === null ||
+    !('challenge' in clientData) ||
+    typeof clientData.challenge !== 'string'
+  ) {
+    throw new Error('Invalid WebAuthn client data');
+  }
+
+  return clientData.challenge;
 }
 
 export class AuthService {
   private rpName = 'Kinetix Fitness Telemetry';
   private getRpId(): string {
-    try {
-      const url = new URL(env.CLIENT_ORIGIN);
-      return url.hostname;
-    } catch {
-      return 'localhost';
-    }
+    return env.WEBAUTHN_RP_ID;
   }
 
-  private getExpectedOrigin(): string {
-    return env.CLIENT_ORIGIN;
+  private getExpectedOrigin(): string[] {
+    return env.WEBAUTHN_EXPECTED_ORIGINS;
+  }
+
+  private async saveChallenge(
+    userId: string,
+    purpose: 'REGISTRATION' | 'AUTHENTICATION',
+    challenge: string
+  ): Promise<void> {
+    const now = new Date();
+    await prisma.webAuthnChallenge.deleteMany({
+      where: { expiresAt: { lte: now } },
+    });
+    await prisma.webAuthnChallenge.create({
+      data: {
+        userId,
+        purpose,
+        challenge,
+        expiresAt: new Date(now.getTime() + WEBAUTHN_CHALLENGE_TTL_MS),
+      },
+    });
+  }
+
+  private async getChallenge(
+    userId: string,
+    purpose: 'REGISTRATION' | 'AUTHENTICATION',
+    response: RegistrationResponseJSON | AuthenticationResponseJSON
+  ) {
+    const challenge = await prisma.webAuthnChallenge.findUnique({
+      where: { challenge: getChallengeFromResponse(response) },
+    });
+
+    if (
+      !challenge ||
+      challenge.userId !== userId ||
+      challenge.purpose !== purpose ||
+      challenge.expiresAt <= new Date()
+    ) {
+      throw new Error('WebAuthn challenge is invalid, expired, or already used');
+    }
+
+    return challenge;
+  }
+
+  private async consumeChallenge(id: string): Promise<void> {
+    const result = await prisma.webAuthnChallenge.deleteMany({
+      where: {
+        id,
+        expiresAt: { gt: new Date() },
+      },
+    });
+
+    if (result.count !== 1) {
+      throw new Error('WebAuthn challenge is invalid, expired, or already used');
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -65,7 +129,6 @@ export class AuthService {
   // WebAuthn Passkey - Registration (Primary)
   // --------------------------------------------------------------------------
   async generatePasskeyRegistrationOptions(userId: string) {
-    cleanOldChallenges();
     const user = await prisma.user.findUnique({
       where: { id: userId },
       include: { passkeys: true },
@@ -94,10 +157,7 @@ export class AuthService {
       },
     });
 
-    challengesStore.set(`reg:${user.id}`, {
-      challenge: options.challenge,
-      timestamp: Date.now(),
-    });
+    await this.saveChallenge(user.id, 'REGISTRATION', options.challenge);
 
     return options;
   }
@@ -106,8 +166,7 @@ export class AuthService {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new Error('User not found');
 
-    const expected = challengesStore.get(`reg:${user.id}`);
-    if (!expected) throw new Error('Registration challenge expired or not found');
+    const expected = await this.getChallenge(user.id, 'REGISTRATION', response);
 
     const verification: VerifiedRegistrationResponse = await verifyRegistrationResponse({
       response,
@@ -120,7 +179,7 @@ export class AuthService {
       throw new Error('WebAuthn registration verification failed');
     }
 
-    challengesStore.delete(`reg:${user.id}`);
+    await this.consumeChallenge(expected.id);
 
     const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
 
@@ -141,7 +200,6 @@ export class AuthService {
   // WebAuthn Passkey - Authentication (Primary)
   // --------------------------------------------------------------------------
   async generatePasskeyAuthOptions() {
-    cleanOldChallenges();
     const owner = await this.getOwner();
     if (!owner) throw new Error('System owner account not provisioned');
 
@@ -156,10 +214,7 @@ export class AuthService {
       userVerification: 'preferred',
     });
 
-    challengesStore.set(`auth:${owner.id}`, {
-      challenge: options.challenge,
-      timestamp: Date.now(),
-    });
+    await this.saveChallenge(owner.id, 'AUTHENTICATION', options.challenge);
 
     return { options, userId: owner.id };
   }
@@ -172,8 +227,7 @@ export class AuthService {
     const owner = await this.getOwner();
     if (!owner) throw new Error('System owner account not provisioned');
 
-    const expected = challengesStore.get(`auth:${owner.id}`);
-    if (!expected) throw new Error('Authentication challenge expired or not found');
+    const expected = await this.getChallenge(owner.id, 'AUTHENTICATION', response);
 
     const credential = owner.passkeys.find(
       (p: PasskeyCredential) => p.credentialId === response.id
@@ -200,7 +254,7 @@ export class AuthService {
       throw new Error('Passkey verification failed');
     }
 
-    challengesStore.delete(`auth:${owner.id}`);
+    await this.consumeChallenge(expected.id);
 
     // Update credential counter
     await prisma.passkeyCredential.update({
@@ -237,17 +291,23 @@ export class AuthService {
     const isValid = await verifyPin(pin, pinCred.pinHash, pinCred.salt);
 
     if (!isValid) {
-      const nextFailures = pinCred.failedAttempts + 1;
-      const { lockedUntil } = calculateLockout(nextFailures);
-
-      await prisma.pinCredential.update({
+      const failedAttempt = await prisma.pinCredential.update({
         where: { id: pinCred.id },
         data: {
-          failedAttempts: nextFailures,
-          lockedUntil,
+          failedAttempts: { increment: 1 },
           lastAttemptAt: now,
         },
+        select: { failedAttempts: true },
       });
+      const nextFailures = failedAttempt.failedAttempts;
+      const { lockedUntil } = calculateLockout(nextFailures);
+
+      if (lockedUntil) {
+        await prisma.pinCredential.update({
+          where: { id: pinCred.id },
+          data: { lockedUntil },
+        });
+      }
 
       if (nextFailures >= 5) {
         throw new Error('Maximum attempts exceeded. 15-minute security lockout initiated.');
@@ -296,8 +356,7 @@ export class AuthService {
     const rawToken = generateSessionToken();
     const tokenHash = hashSessionToken(rawToken);
 
-    // 14-day session expiration
-    const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS);
 
     await prisma.session.create({
       data: {
@@ -328,11 +387,23 @@ export class AuthService {
       },
     });
 
-    if (!session || session.expiresAt < new Date()) {
-      if (session) {
-        await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
-      }
+    if (!session) {
       return null;
+    }
+
+    const now = new Date();
+    const maximumExpiry = new Date(session.createdAt.getTime() + SESSION_LIFETIME_MS);
+    if (maximumExpiry <= now || session.expiresAt <= now) {
+      await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
+      return null;
+    }
+
+    if (session.expiresAt > maximumExpiry) {
+      await prisma.session.update({
+        where: { id: session.id },
+        data: { expiresAt: maximumExpiry },
+      });
+      session.expiresAt = maximumExpiry;
     }
 
     return session;

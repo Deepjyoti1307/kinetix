@@ -26,6 +26,20 @@ const config: Config = {
       },
       fontFamily: {
         display: ['Anton', 'Impact', 'Arial Black', 'sans-serif'],
+        serif: [
+          'Playfair Display',
+          'Georgia',
+          'Cambria',
+          'Times New Roman',
+          'serif',
+        ],
+        mono: [
+          'DM Mono',
+          'JetBrains Mono',
+          'SFMono-Regular',
+          'Menlo',
+          'monospace',
+        ],
         sans: [
           'Inter',
           'system-ui',
@@ -37,9 +51,10 @@ const config: Config = {
         ],
       },
       borderRadius: {
-        lg: '16px',
-        md: '12px',
-        sm: '8px',
+        DEFAULT: '2px',
+        sm: '2px',
+        md: '2px',
+        lg: '2px',
       },
     },
   },
