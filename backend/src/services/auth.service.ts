@@ -9,9 +9,10 @@ import {
   AuthenticationResponseJSON,
   AuthenticatorTransportFuture,
 } from '@simplewebauthn/server';
-import type { PasskeyCredential } from '@prisma/client';
+import type { PasskeyCredential, PinCredential } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
 import { env } from '../config/env.js';
+import { HttpError } from '../utils/httpError.js';
 import {
   verifyPin,
   hashPin,
@@ -278,13 +279,31 @@ export class AuthService {
       throw new Error('Owner or PIN credential not provisioned');
     }
 
-    const pinCred = owner.pinCredential;
+    await this.verifyPinCredential(owner.pinCredential, pin);
+
+    return await this.createSession(owner.id, userAgent, ipAddress);
+  }
+
+  async verifyPinForSensitiveAction(userId: string, pin: string): Promise<void> {
+    const pinCredential = await prisma.pinCredential.findUnique({ where: { userId } });
+    if (!pinCredential) {
+      throw new HttpError(409, 'PIN_NOT_CONFIGURED', 'A current PIN is required for this action');
+    }
+
+    await this.verifyPinCredential(pinCredential, pin);
+  }
+
+  private async verifyPinCredential(pinCred: PinCredential, pin: string): Promise<void> {
     const now = new Date();
 
     // Check if account is currently locked out
     if (pinCred.lockedUntil && pinCred.lockedUntil > now) {
       const waitSeconds = Math.ceil((pinCred.lockedUntil.getTime() - now.getTime()) / 1000);
-      throw new Error(`Security lockout active. Try again in ${waitSeconds} seconds.`);
+      throw new HttpError(
+        429,
+        'PIN_LOCKED_OUT',
+        `Security lockout active. Try again in ${waitSeconds} seconds.`
+      );
     }
 
     // Verify PIN against salted Argon2id hash
@@ -310,15 +329,18 @@ export class AuthService {
       }
 
       if (nextFailures >= 5) {
-        throw new Error('Maximum attempts exceeded. 15-minute security lockout initiated.');
+        throw new HttpError(
+          429,
+          'PIN_LOCKED_OUT',
+          'Maximum attempts exceeded. 15-minute security lockout initiated.'
+        );
       } else if (nextFailures >= 3) {
-        throw new Error('Multiple failed attempts. Gated for 60 seconds.');
+        throw new HttpError(429, 'PIN_LOCKED_OUT', 'Multiple failed attempts. Gated for 60 seconds.');
       } else {
-        throw new Error(`Invalid PIN. ${5 - nextFailures} attempts remaining.`);
+        throw new HttpError(401, 'INVALID_PIN', `Invalid PIN. ${5 - nextFailures} attempts remaining.`);
       }
     }
 
-    // Success: Reset failed attempts & issue session
     await prisma.pinCredential.update({
       where: { id: pinCred.id },
       data: {
@@ -327,8 +349,6 @@ export class AuthService {
         lastAttemptAt: now,
       },
     });
-
-    return await this.createSession(owner.id, userAgent, ipAddress);
   }
 
   async updatePin(userId: string, newPin: string) {

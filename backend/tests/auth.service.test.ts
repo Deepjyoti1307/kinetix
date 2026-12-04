@@ -251,6 +251,37 @@ describe('AuthService sessions', () => {
 });
 
 describe('AuthService PIN lockout', () => {
+  it('verifies a current PIN for a sensitive action without creating a session', async () => {
+    const pinCredential = {
+      id: 'pin-credential-id',
+      userId: ownerId,
+      pinHash: 'stored-hash',
+      salt: 'stored-salt',
+      failedAttempts: 1,
+      lockedUntil: null,
+      lastAttemptAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    vi.spyOn(prisma.pinCredential, 'findUnique').mockResolvedValue(pinCredential);
+    vi.spyOn(prisma.pinCredential, 'update').mockResolvedValue(pinCredential);
+    vi.mocked(verifyPin).mockResolvedValue(true);
+    const createSession = vi.spyOn(authService, 'createSession');
+
+    await authService.verifyPinForSensitiveAction(ownerId, '123456');
+
+    expect(verifyPin).toHaveBeenCalledWith('123456', 'stored-hash', 'stored-salt');
+    expect(prisma.pinCredential.update).toHaveBeenCalledWith({
+      where: { id: pinCredential.id },
+      data: {
+        failedAttempts: 0,
+        lockedUntil: null,
+        lastAttemptAt: expect.any(Date),
+      },
+    });
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
   it('increments failed attempts atomically before applying a lockout', async () => {
     const pinCredential = {
       id: 'pin-credential-id',

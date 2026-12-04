@@ -10,19 +10,11 @@ import {
 import { nutritionService } from './nutrition.service.js';
 import { dateOnlyInTimeZone, formatDateOnly, parseDateOnly } from '../utils/date.js';
 import { HttpError } from '../utils/httpError.js';
+import { areServingUnitsCompatible } from '../utils/nutritionUnits.js';
 
 export class MealService {
-  private normalizeServingUnit(value: string): string {
-    const unit = value.toLowerCase().trim().replace(/\s*\([^)]*\)/g, '').trim();
-    if (/^(g|gm|gram|grams)(\b|$)/.test(unit)) return 'g';
-    if (/\b(piece|pieces|egg|eggs|roti|rotis)\b/.test(unit)) return 'piece';
-    if (/\b(katori|bowl|bowls)\b/.test(unit)) return 'bowl';
-    if (/\b(serving|portion|portions)\b/.test(unit)) return 'serving';
-    return unit.endsWith('s') ? unit.slice(0, -1) : unit;
-  }
-
   private assertCompatibleUnit(inputUnit: string, foodUnit: string): void {
-    if (this.normalizeServingUnit(inputUnit) !== this.normalizeServingUnit(foodUnit)) {
+    if (!areServingUnitsCompatible(inputUnit, foodUnit)) {
       throw new HttpError(400, 'SERVING_UNIT_MISMATCH', 'Serving unit does not match the selected food');
     }
   }
@@ -187,25 +179,48 @@ export class MealService {
     const targetDate = await this.getDateForUser(userId, input.date);
     let name = input.name.trim();
     let macros: MacroNutrients;
+    let catalogueFoodId: string | null = null;
+    let ownerCustomFoodId: string | null = null;
 
     if (input.foodId) {
       const food = await prisma.food.findUnique({ where: { id: input.foodId } });
-      if (!food) {
-        throw new HttpError(404, 'FOOD_NOT_FOUND', 'Catalogue food was not found');
+      if (food) {
+        catalogueFoodId = food.id;
+        this.assertCompatibleUnit(input.servingUnit, food.servingUnit);
+        name = food.name;
+        macros = nutritionService.scaleMacros(
+          {
+            calories: food.calories,
+            protein: food.protein,
+            carbs: food.carbs,
+            fat: food.fat,
+            fiber: food.fiber ?? undefined,
+          },
+          food.servingSize,
+          input.servingQuantity
+        );
+      } else {
+        const customFood = await prisma.customFood.findFirst({
+          where: { id: input.foodId, userId },
+        });
+        if (!customFood) {
+          throw new HttpError(404, 'FOOD_NOT_FOUND', 'Food was not found');
+        }
+        ownerCustomFoodId = customFood.id;
+        this.assertCompatibleUnit(input.servingUnit, customFood.servingUnit);
+        name = customFood.name;
+        macros = nutritionService.scaleMacros(
+          {
+            calories: customFood.calories,
+            protein: customFood.protein,
+            carbs: customFood.carbs,
+            fat: customFood.fat,
+            fiber: customFood.fiber ?? undefined,
+          },
+          customFood.servingSize,
+          input.servingQuantity
+        );
       }
-      this.assertCompatibleUnit(input.servingUnit, food.servingUnit);
-      name = food.name;
-      macros = nutritionService.scaleMacros(
-        {
-          calories: food.calories,
-          protein: food.protein,
-          carbs: food.carbs,
-          fat: food.fat,
-          fiber: food.fiber ?? undefined,
-        },
-        food.servingSize,
-        input.servingQuantity
-      );
     } else if (input.customFoodId) {
       const customFood = await prisma.customFood.findFirst({
         where: { id: input.customFoodId, userId },
@@ -213,6 +228,7 @@ export class MealService {
       if (!customFood) {
         throw new HttpError(404, 'CUSTOM_FOOD_NOT_FOUND', 'Custom food was not found');
       }
+      ownerCustomFoodId = customFood.id;
       this.assertCompatibleUnit(input.servingUnit, customFood.servingUnit);
       name = customFood.name;
       macros = nutritionService.scaleMacros(
@@ -260,8 +276,8 @@ export class MealService {
       return tx.mealItem.create({
         data: {
           mealId: meal.id,
-          foodId: input.foodId ?? null,
-          customFoodId: input.customFoodId ?? null,
+          foodId: catalogueFoodId,
+          customFoodId: ownerCustomFoodId,
           name,
           servingQuantity: input.servingQuantity,
           servingUnit: input.servingUnit,

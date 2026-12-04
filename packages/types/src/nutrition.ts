@@ -19,6 +19,18 @@ export interface FoodItemSummary extends MacroNutrients {
   isCustom?: boolean;
 }
 
+export interface FavoriteFoodEntry extends FoodItemSummary {
+  favoriteId: string;
+  createdAt: string;
+}
+
+export interface RecentFoodEntry extends FoodItemSummary {
+  foodId?: string | null;
+  customFoodId?: string | null;
+  isManual: boolean;
+  lastLoggedAt: string;
+}
+
 export interface MealItemEntry extends MacroNutrients {
   id: string;
   mealId: string;
@@ -98,6 +110,15 @@ export interface CustomFoodInput extends MacroNutrients {
   name: string;
   servingSize: number;
   servingUnit: string;
+}
+
+export type UpdateCustomFoodInput = Partial<CustomFoodInput> & {
+  fiber?: number | null;
+};
+
+export interface FavoriteFoodInput {
+  foodId?: string;
+  customFoodId?: string;
 }
 
 export interface DietPlanParsedItem {
