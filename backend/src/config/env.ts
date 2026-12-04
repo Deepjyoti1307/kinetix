@@ -22,6 +22,8 @@ const envSchema = z.object({
   CLOUDINARY_API_KEY: z.string().optional(),
   CLOUDINARY_API_SECRET: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
+  FOOD_SCAN_PROVIDER: z.enum(['mock', 'gemini']).default('mock'),
+  FOOD_SCAN_MODEL: z.string().optional(),
 }).superRefine((data, context) => {
   if (data.NODE_ENV === 'production' && !data.CLIENT_ORIGIN) {
     context.addIssue({

@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { Prisma } from '@prisma/client';
 import { ApiResponse } from '@kinetix/types';
 import { ZodError } from 'zod';
 import { HttpError } from '../utils/httpError.js';
@@ -33,6 +34,48 @@ export function errorHandler(
       error: {
         code: err.code,
         message: err.message,
+      },
+      requestId,
+      timestamp,
+    });
+    return;
+  }
+
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === 'P2002') {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'CONFLICT',
+          message: 'A record with the provided unique value already exists',
+        },
+        requestId,
+        timestamp,
+      });
+      return;
+    }
+
+    if (err.code === 'P2025') {
+      res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Requested record was not found',
+        },
+        requestId,
+        timestamp,
+      });
+      return;
+    }
+  }
+
+  const bodyParseStatus = (err as { status?: number; type?: string }).type === 'entity.parse.failed';
+  if (err instanceof SyntaxError && bodyParseStatus) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON request body',
       },
       requestId,
       timestamp,

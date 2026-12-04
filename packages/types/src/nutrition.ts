@@ -149,3 +149,46 @@ export interface DietPlanStructure {
   targetDailyCalories?: number;
   targetDailyMacros?: Partial<MacroNutrients>;
 }
+
+export type FoodScanStatus = 'PENDING' | 'REVIEW_REQUIRED' | 'CONFIRMED' | 'FAILED';
+
+export interface FoodScanCandidateItem extends MacroNutrients {
+  name: string;
+  servingQuantity: number;
+  servingUnit: string;
+  confidence: number;
+  uncertaintyNotes?: string;
+}
+
+export interface CreateFoodScanInput {
+  cloudinaryPublicId?: string;
+  secureUrl?: string;
+  hintText?: string;
+}
+
+export interface FoodScanSummary {
+  id: string;
+  mealId?: string | null;
+  cloudinaryPublicId?: string | null;
+  secureUrl?: string | null;
+  signedUrl?: string | null;
+  status: FoodScanStatus;
+  provider?: string | null;
+  model?: string | null;
+  candidates: FoodScanCandidateItem[];
+  warnings: string[];
+  manualFallbackAvailable: boolean;
+  createdAt: string;
+}
+
+export interface ConfirmFoodScanItemInput extends MacroNutrients {
+  name: string;
+  servingQuantity: number;
+  servingUnit: string;
+}
+
+export interface ConfirmFoodScanInput {
+  date?: string;
+  category: MealCategory;
+  items: ConfirmFoodScanItemInput[];
+}
