@@ -25,14 +25,6 @@ const envSchema = z.object({
   FOOD_SCAN_PROVIDER: z.enum(['mock', 'gemini']).default('mock'),
   FOOD_SCAN_MODEL: z.string().optional(),
 }).superRefine((data, context) => {
-  if (data.NODE_ENV === 'production' && !data.CLIENT_ORIGIN) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['CLIENT_ORIGIN'],
-      message: 'CLIENT_ORIGIN is required in production',
-    });
-  }
-
   if (data.WEBAUTHN_EXPECTED_ORIGINS !== undefined) {
     const origins = data.WEBAUTHN_EXPECTED_ORIGINS.split(',').map((origin) => origin.trim());
     if (origins.length === 0 || origins.some((origin) => !origin || origin === '*')) {
@@ -55,11 +47,14 @@ if (!parsed.success) {
 const configuredOrigins = parsed.data.WEBAUTHN_EXPECTED_ORIGINS
   ?.split(',')
   .map((origin) => origin.trim());
-const clientOrigin = parsed.data.CLIENT_ORIGIN ?? 'http://localhost:3000';
+const clientOrigin = parsed.data.CLIENT_ORIGIN;
 
 export const env = {
   ...parsed.data,
   CLIENT_ORIGIN: clientOrigin,
-  WEBAUTHN_RP_ID: parsed.data.WEBAUTHN_RP_ID ?? new URL(clientOrigin).hostname,
-  WEBAUTHN_EXPECTED_ORIGINS: configuredOrigins ?? [clientOrigin],
+  WEBAUTHN_RP_ID:
+    parsed.data.WEBAUTHN_RP_ID ??
+    (clientOrigin ? new URL(clientOrigin).hostname : 'localhost'),
+  WEBAUTHN_EXPECTED_ORIGINS:
+    configuredOrigins ?? (clientOrigin ? [clientOrigin] : []),
 };

@@ -11,7 +11,7 @@ import v1Router from './routes/v1/index.js';
 export function createApp(): Express {
   const app = express();
   const allowedOrigins = [
-    env.CLIENT_ORIGIN,
+    ...(env.CLIENT_ORIGIN ? [env.CLIENT_ORIGIN] : []),
     ...(env.NODE_ENV === 'production' ? [] : ['http://localhost:3000']),
   ];
 
